@@ -176,7 +176,7 @@ class Locator(Node):
             if self.T_robot_fixed is None:
                 missing.append(self.robot_frame)
         if missing:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "Waiting for transforms %s -> %s" % (self.fixed_frame, ", ".join(missing)),
                 throttle_duration_sec=5.0,
             )
@@ -243,7 +243,7 @@ class Locator(Node):
             return None
         T = get_transform(self, self.tf_buffer, self.map_frame, self.fixed_frame)
         if T is None:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "No transform %s -> %s" % (self.map_frame, self.fixed_frame),
                 throttle_duration_sec=2.0,
             )
@@ -293,7 +293,7 @@ class Locator(Node):
         if R is None:
             T = get_transform(self, self.tf_buffer, self.fixed_frame, frame)
             if T is None:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     "No transform %s -> %s, IMU not used" % (self.fixed_frame, frame),
                     throttle_duration_sec=5.0,
                 )
@@ -370,7 +370,7 @@ class Locator(Node):
         if est is None:
             if t_now - self.last_wait_log > 5.0 and t_now - self.start_time > self.startup_grace:
                 self.last_wait_log = self.last_status_log = t_now
-                self.get_logger().warn(
+                self.get_logger().warning(
                     "No radio estimate yet (needs ranges from >= 3 tags%s); since last report: %s"
                     % (" and an AoA bearing" if self.use_aoa else "", self.status())
                 )

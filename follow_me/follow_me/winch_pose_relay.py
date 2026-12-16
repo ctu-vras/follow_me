@@ -23,7 +23,7 @@ class WinchPoseRelay(Node):
 
     def on_target(self, msg):
         if self.spherical is None:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 'Waiting for followme_target_spherical', throttle_duration_sec=5.0)
             return
 

@@ -46,7 +46,7 @@ class Locator(Node):
         self.mount_height = self.get_parameter("mount_height").value
         self.target = self.get_parameter("target").value
         if not self.use_3d:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "TWR localisation is set to operate just in the x-y plane"
             )
         self.br = TransformBroadcaster(self)
@@ -241,7 +241,7 @@ class Locator(Node):
     def publish_pose(self):
         for id in self.ids:
             if np.isnan(self.ranges[id]):
-                self.get_logger().warn("missing data")
+                self.get_logger().warning("missing data")
                 return
 
         if not self.started:
@@ -275,7 +275,7 @@ class Locator(Node):
             init = True
         x = self.intersectionPoint(self.last_pos, init, p_init)
         if x is None:
-            self.get_logger().warn("intersection point not found")
+            self.get_logger().warning("intersection point not found")
             return
         if not self.use_3d:
             x = np.concatenate((x, np.array([self.mount_height])))
