@@ -14,6 +14,7 @@
 #       taken from TF for every measurement; the output is still in fixed_frame.
 
 import math
+from collections import Counter
 from functools import partial
 
 import numpy as np
@@ -117,7 +118,13 @@ class Locator(Node):
         self.robot_twist = None  # (vx, vy) of robot_frame, in robot_frame
         self.started = False
         self.stale = set()
+        self.seen_tags = set()  # tags that delivered at least one valid range
+        self.never_seen_reported = False
+        self.start_time = self.now_sec()
+        self.startup_grace = 10.0  # [s] the tag drivers take a few seconds to connect
         self.last_wait_log = -math.inf
+        self.last_status_log = self.now_sec()
+        self.rx = Counter()  # received / used messages since the last status log
 
         # outputs
         self.pub = self.create_publisher(Bool, "/detection_ready", 1)
@@ -244,33 +251,41 @@ class Locator(Node):
         return planar_pose(T)
 
     def range_cb(self, msg, id):
+        self.rx["range " + id] += 1
         if self.fusion is None:
             return
         for m in msg.measurements:
             if m.id != self.target:
+                self.rx["other anchor " + m.id] += 1
                 continue
             if not m.dist > 0.0:
                 # failed ranging is reported as 0.00
+                self.rx["range zero " + id] += 1
                 continue
+            self.seen_tags.add(id)
             p = self.calibration[id]
             d = p[0] * m.dist**3 + p[1] * m.dist**2 + p[2] * m.dist + p[3]
             pose = self.sensor_pose()
             if pose is False:
                 return
-            self.fusion.on_range(self.now_sec(), id, d, pose)
+            if self.fusion.on_range(self.now_sec(), id, d, pose):
+                self.rx["range used " + id] += 1
 
     def angle_cb(self, msg, id):
+        self.rx["aoa " + id] += 1
         if self.fusion is None:
             return
         pose = self.sensor_pose()
         if pose is False:
             return
-        self.fusion.on_bearing(self.now_sec(), id, msg.azimuth, pose)
+        if self.fusion.on_bearing(self.now_sec(), id, msg.azimuth, pose):
+            self.rx["aoa used " + id] += 1
 
     def twist_cb(self, msg):
         self.robot_twist = (msg.twist.twist.linear.x, msg.twist.twist.linear.y)
 
     def imu_cb(self, msg):
+        self.rx["imu"] += 1
         if self.fusion is None:
             return
         frame = msg.header.frame_id or self.robot_frame
@@ -303,7 +318,10 @@ class Locator(Node):
     def check_stale(self):
         if self.fusion is None:
             return
-        stale = set(self.fusion.stale_tags(self.now_sec()))
+        now = self.now_sec()
+        # only tags that already delivered data can go stale; tags that never
+        # delivered anything are reported once after the startup grace period
+        stale = set(self.fusion.stale_tags(now)) & self.seen_tags
         for id in stale - self.stale:
             self.get_logger().error(
                 "No valid measurement from TWR tag %s for more than %.2f seconds"
@@ -313,6 +331,32 @@ class Locator(Node):
                 data="Warning: no measurement from T W R tag %s" % " ".join(id)
             ))
         self.stale = stale
+        never = [id for id in self.tags if id not in self.seen_tags]
+        if never and not self.never_seen_reported and now - self.start_time > self.startup_grace:
+            self.never_seen_reported = True
+            self.get_logger().error(
+                "No valid range to %s received yet from TWR tag(s) %s"
+                % (self.target, ", ".join(never))
+            )
+            self.sound_pub.publish(String(data="Warning: T W R tags are not measuring"))
+
+    def status(self):
+        """what has been received / used since the last call"""
+        parts = []
+        for id in self.tags:
+            parts.append("%s %d/%d/%d" % (
+                id, self.rx["range " + id], self.rx["range zero " + id], self.rx["range used " + id]))
+        s = "UWB msgs/zero/used: " + ", ".join(parts)
+        other = sorted(k[len("other anchor "):] for k in self.rx if k.startswith("other anchor "))
+        if other:
+            s += " (ranges to other anchors %s, target is %s)" % (", ".join(other), self.target)
+        if self.use_aoa:
+            s += " | AoA msgs/used: " + ", ".join(
+                "%s %d/%d" % (id, self.rx["aoa " + id], self.rx["aoa used " + id])
+                for id in self.aoa_ids)
+        s += " | IMU msgs: %d" % self.rx["imu"]
+        self.rx.clear()
+        return s
 
     def publish_pose(self):
         if self.fusion is None:
@@ -322,11 +366,18 @@ class Locator(Node):
             return
         now = self.get_clock().now()
         est = self.fusion.estimate(now.nanoseconds * 1e-9, pose)
+        t_now = now.nanoseconds * 1e-9
         if est is None:
-            if now.nanoseconds * 1e-9 - self.last_wait_log > 5.0:
-                self.last_wait_log = now.nanoseconds * 1e-9
-                self.get_logger().warn("No radio estimate (waiting for enough valid measurements)")
+            if t_now - self.last_wait_log > 5.0 and t_now - self.start_time > self.startup_grace:
+                self.last_wait_log = self.last_status_log = t_now
+                self.get_logger().warn(
+                    "No radio estimate yet (needs ranges from >= 3 tags%s); since last report: %s"
+                    % (" and an AoA bearing" if self.use_aoa else "", self.status())
+                )
             return
+        if t_now - self.last_status_log > 30.0:
+            self.last_status_log = t_now
+            self.get_logger().info("Last 30 s: %s, filter totals %s" % (self.status(), self.fusion.stats))
         pos, cov, _ = est
         x, y, z = float(pos[0]), float(pos[1]), float(self.mount_height)
         stamp = now.to_msg()

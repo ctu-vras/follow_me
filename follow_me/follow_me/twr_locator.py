@@ -22,6 +22,7 @@ from follow_me.radio_fusion import RangeGate
 
 CUTOFF = 3.0
 fs = 10
+STALE_WARN_PERIOD = 5.0  # [s] minimum period of the stale measurement warning per tag
 
 np.set_printoptions(precision=3)
 
@@ -96,6 +97,7 @@ class Locator(Node):
             self.zi[id] = lfilter_zi(self.lp_filter[0], self.lp_filter[1])
         # rejects ranges <= 0 (failed ranging) and implausible jumps before the low-pass filter
         self.range_gates = {id: RangeGate() for id in self.ids}
+        self.stale_warn_time = {}  # tag id -> time of the last stale warning
 
         if self.use_3d:
             self.last_pos = np.array([np.nan, np.nan, np.nan])
@@ -171,9 +173,11 @@ class Locator(Node):
             z_t += [[self.positions[id][2][0]]]
             d += [[self.ranges_avg[id]]]
             age += [t - self.uwb_stamps[id]]
-            if age[-1] > 0.3:
+            # throttled per tag (the warning would otherwise repeat on every 10 Hz cycle)
+            if age[-1] > 0.3 and t - self.stale_warn_time.get(id, -np.inf) > STALE_WARN_PERIOD:
+                self.stale_warn_time[id] = t
                 self.get_logger().error(
-                    f"Measurement from TWR tag {id} is {age[-1]} s old, which is more than 0.3 seconds old"
+                    f"Measurement from TWR tag {id} is {age[-1]:.2f} s old, which is more than 0.3 seconds old"
                 )
                 id_mod = ""
                 for i in range(len(id) - 1):
