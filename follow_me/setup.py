@@ -35,6 +35,7 @@ setup(
             "twr_locator = follow_me.twr_locator:main",
             "twr_visualizer = follow_me.twr_visualizer:main",
             "velocity_ctrl = follow_me.velocity_ctrl:main",
+            "winch_pose_relay = follow_me.winch_pose_relay:main",
         ],
     },
 )
