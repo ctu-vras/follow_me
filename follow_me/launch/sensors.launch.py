@@ -28,6 +28,9 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("twr_available", default_value="true"))
     ld.add_action(DeclareLaunchArgument("bt_aoa_available", default_value="true"))
     ld.add_action(DeclareLaunchArgument("mount_height", default_value="0.0"))
+    ld.add_action(DeclareLaunchArgument("n_avg", default_value="1"))
+    ld.add_action(DeclareLaunchArgument("raw_angles", default_value="-1"))
+    ld.add_action(DeclareLaunchArgument("accepted_lag", default_value="-1"))
 
     # TDoA subsystem -> namespace uwb/tdoa
     ld.add_action(
@@ -69,7 +72,12 @@ def generate_launch_description():
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(
                         os.path.join(launch_dir, "aoa.launch.py")
-                    )
+                    ),
+                    launch_arguments={
+                        "n_avg": LaunchConfiguration("n_avg"),
+                        "raw_angles": LaunchConfiguration("raw_angles"),
+                        "accepted_lag": LaunchConfiguration("accepted_lag"),
+                    }.items(),
                 ),
             ],
         )

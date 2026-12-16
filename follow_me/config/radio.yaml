@@ -1,23 +1,47 @@
 # Parameters for the radio_locator node.
-# The twr_* parameters are injected by the launch file from twr.yaml.
+# The twr_* parameters are injected by the launch file from twr.yaml,
+# the aoa_ids / aoa_frames parameters from aoa.yaml.
 /**:
   ros__parameters:
-    fixed_frame: "locator"
+    fixed_frame: "locator"   # robot mounted frame of the tag/anchor positions and of the output
     human_frame: "radio_position"
-    use_3d: false
-    use_aoa: false
-    mount_height: 0.0
-    max_msg_delay: 0.3
+    robot_frame: "base_link"
+    # frame the filter runs in: base_link (= robot_frame or fixed_frame) filters in the
+    # robot frame with the robot motion taken from the IMU (and twist_topic); a world
+    # frame (odom, map, FP_ENU0, ...) filters there using TF instead
+    map_frame: "FP_ENU0"
+    use_aoa: true
+    mount_height: 0.0        # height of the tracked tag in fixed_frame
+    max_msg_delay: 0.3       # [s] tag considered stale / measurements usable for (re)initialisation
+    publish_rate: 20.0       # [Hz]
 
-    # Kalman filter tuning (live-tunable via `ros2 param set`, no restart needed).
-    # kalman_q: process noise rate (per second) - higher trusts the model less,
-    #   the measurements more, on every step.
-    # kalman_r: measurement noise variance - higher smooths harder / reacts slower.
-    # kalman_gate_threshold / kalman_max_inflation: control the innovation gate
-    #   that lets the filter snap to a real sudden jump (e.g. the robot turning)
-    #   in ~1-2 cycles instead of smoothing it in over several seconds. Lower
-    #   the threshold or raise max_inflation if jumps still feel sluggish.
-    kalman_q: 1.0
-    kalman_r: 0.25
-    kalman_gate_threshold: 9.0
-    kalman_max_inflation: 200.0
+    imu_topic: "/imu/data"   # yaw rate for the ego-motion, "" to disable
+    twist_topic: ""          # optional nav_msgs/Odometry, its linear twist (in robot_frame) is used
+                             # as the robot translation, e.g. "/odom_2d/cov"; "" to disable
+
+    # AoA input, per anchor: <aoa_prefix><aoa id>/<aoa_angle_source>
+    # angles_raw: sensor output (smoothed by the sensor, see accepted_lag)
+    # angles_unfiltered: the sensor's raw angles (needs raw_angles:=1)
+    # angles_avg: angles_raw averaged by the driver over n_avg samples
+    aoa_prefix: "/bluetooth/aoa/"
+    aoa_angle_source: "angles_raw"
+
+    # EKF tuning (live-tunable via `ros2 param set /radio/twr_locator <name> <value>`)
+    model: "rw"              # rw: random walk position, cv: constant velocity (smoother, a bit laggier)
+    q_pos: 0.1               # rw: position process noise [m^2/s], higher = follows the measurements faster
+    q_acc: 2.0               # cv: acceleration noise [m/s^2]
+    q_vel_damping: 0.5       # cv: velocity decay rate [1/s]
+    range_sigma: 0.2         # [m] UWB range noise
+    aoa_sigma_deg: 6.0       # [deg] AoA azimuth noise (raise when using angles_unfiltered)
+    gate: 9.0                # chi-square innovation gate (1 dof), measurements beyond it are rejected
+    # range pre-filter: ranges <= 0 are always rejected, ranges jumping more than
+    # range_jump_margin + range_max_rate * dt from the last accepted one are rejected
+    # (at most range_max_jump_rejects times in a row)
+    range_max_rate: 3.0      # [m/s]
+    range_jump_margin: 0.3   # [m]
+    range_max_jump_rejects: 3
+    # compensation of the sensor's AoA smoothing lag during robot rotation: time constant
+    # of the first order lag of the sensor smoothing [s], 0 = off (use with angles_raw /
+    # angles_avg, keep 0 with angles_unfiltered)
+    aoa_yaw_comp_tau: 0.0
+    reinit_timeout: 1.0      # [s] without an accepted range -> the filter is re-initialised

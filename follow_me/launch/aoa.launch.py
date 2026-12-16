@@ -2,6 +2,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
@@ -11,6 +13,12 @@ def generate_launch_description():
     )
 
     ld = LaunchDescription()
+    # number of sensor outputs averaged by the driver (angles_avg), 1 = no averaging
+    ld.add_action(DeclareLaunchArgument("n_avg", default_value="1"))
+    # sensor tag 121 (append raw angles -> angles_unfiltered): -1 keep as is, 0 off, 1 on
+    ld.add_action(DeclareLaunchArgument("raw_angles", default_value="-1"))
+    # sensor tag 10 (smoothing lag, lower = less smoothing): -1 keep as is, 1-100
+    ld.add_action(DeclareLaunchArgument("accepted_lag", default_value="-1"))
 
     # ------------------------------------------------------------------
     # External xplraoa_ros AoA anchor drivers (provide the ROS 2 package).
@@ -27,8 +35,10 @@ def generate_launch_description():
                 "launch", "anchor_node.launch.py")),
             launch_arguments={
                 "usb_port": f"/dev/ttyUSB{i}",
-                "n_avg": "3",
+                "n_avg": LaunchConfiguration("n_avg"),
                 "id": f"an{i}",
+                "raw_angles": LaunchConfiguration("raw_angles"),
+                "accepted_lag": LaunchConfiguration("accepted_lag"),
             }.items()))
     # ------------------------------------------------------------------
 

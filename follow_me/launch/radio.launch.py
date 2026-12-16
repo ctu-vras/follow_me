@@ -30,6 +30,19 @@ def load_twr_shared():
     }
 
 
+def load_aoa_shared():
+    """read the /bluetooth/aoa parameters that other nodes need as aoa_* parameters"""
+    cfg = os.path.join(
+        get_package_share_directory("follow_me"), "config", "aoa.yaml"
+    )
+    with open(cfg) as f:
+        params = yaml.safe_load(f)["/**"]["ros__parameters"]
+    return {
+        "aoa_ids": params["ids"],
+        "aoa_frames": params["frames"],
+    }
+
+
 def generate_launch_description():
     pkg = get_package_share_directory("follow_me")
     launch_dir = os.path.join(pkg, "launch")
@@ -42,6 +55,7 @@ def generate_launch_description():
     max_msg_delay = LaunchConfiguration("max_msg_delay")
 
     twr_shared = load_twr_shared()
+    aoa_shared = load_aoa_shared()
 
     ld = LaunchDescription()
     ld.add_action(DeclareLaunchArgument("follow_distance", default_value="1.0"))
@@ -51,6 +65,10 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("bt_aoa_available", default_value="true"))
     ld.add_action(DeclareLaunchArgument("mount_height", default_value="0.0"))
     ld.add_action(DeclareLaunchArgument("max_msg_delay", default_value="0.3"))
+    # Bluetooth AoA driver settings, see aoa.launch.py
+    ld.add_action(DeclareLaunchArgument("n_avg", default_value="1"))
+    ld.add_action(DeclareLaunchArgument("raw_angles", default_value="-1"))
+    ld.add_action(DeclareLaunchArgument("accepted_lag", default_value="-1"))
 
     ld.add_action(
         Node(
@@ -71,6 +89,9 @@ def generate_launch_description():
                 "twr_available": LaunchConfiguration("twr_available"),
                 "bt_aoa_available": LaunchConfiguration("bt_aoa_available"),
                 "mount_height": mount_height,
+                "n_avg": LaunchConfiguration("n_avg"),
+                "raw_angles": LaunchConfiguration("raw_angles"),
+                "accepted_lag": LaunchConfiguration("accepted_lag"),
             }.items(),
         )
     )
@@ -100,6 +121,7 @@ def generate_launch_description():
     # )
 
     # radio namespace: the radio (twr + aoa fusion) locator
+    # (map_frame in radio.yaml selects the filter frame, see radio_locator.py)
     ld.add_action(
         GroupAction(
             actions=[
@@ -112,6 +134,7 @@ def generate_launch_description():
                     parameters=[
                         radio_cfg,
                         twr_shared,
+                        aoa_shared,
                         {
                             "mount_height": ParameterValue(mount_height, value_type=float),
                             "max_msg_delay": ParameterValue(max_msg_delay, value_type=float),

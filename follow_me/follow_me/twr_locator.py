@@ -18,6 +18,7 @@ from std_msgs.msg import Bool, String
 from follow_me_interfaces.msg import PositionEstimate
 
 from follow_me.utils import Kalman, attach_kalman_param_callback, declare_kalman_parameters
+from follow_me.radio_fusion import RangeGate
 
 CUTOFF = 3.0
 fs = 10
@@ -93,6 +94,8 @@ class Locator(Node):
                 UWBMeas, topic, partial(self.range_cb, id=id), 1
             )
             self.zi[id] = lfilter_zi(self.lp_filter[0], self.lp_filter[1])
+        # rejects ranges <= 0 (failed ranging) and implausible jumps before the low-pass filter
+        self.range_gates = {id: RangeGate() for id in self.ids}
 
         if self.use_3d:
             self.last_pos = np.array([np.nan, np.nan, np.nan])
@@ -140,6 +143,8 @@ class Locator(Node):
             if m.id != self.target:
                 continue
             d = m.dist
+            if not self.range_gates[id].check(self.now_sec(), d):
+                continue
             self.ranges[id] = d
             p = self.calibration[id]
             d_cal = p[0] * d**3 + p[1] * d**2 + p[2] * d + p[3]
