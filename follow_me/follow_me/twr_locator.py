@@ -20,6 +20,7 @@ from follow_me_interfaces.msg import PositionEstimate
 from follow_me.utils import Kalman, attach_kalman_param_callback, declare_kalman_parameters
 
 CUTOFF = 3.0
+fs = 10
 
 np.set_printoptions(precision=3)
 
@@ -66,7 +67,7 @@ class Locator(Node):
         self.ranges = {}
         self.ranges_avg = {}
         self.uwb_stamps = {}
-        self.lp_filter = butter(3, CUTOFF / (2 * np.pi))
+        self.lp_filter = butter(3, CUTOFF, fs=fs)
         self.zi = {}
         for i in range(len(self.ids)):
             id = self.ids[i]
@@ -167,7 +168,7 @@ class Locator(Node):
             age += [t - self.uwb_stamps[id]]
             if age[-1] > 0.3:
                 self.get_logger().error(
-                    "Measurement from TWR tag %s is more than 0.3 seconds old" % (id)
+                    f"Measurement from TWR tag {id} is {age[-1]} s old, which is more than 0.3 seconds old"
                 )
                 id_mod = ""
                 for i in range(len(id) - 1):

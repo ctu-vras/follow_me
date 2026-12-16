@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# subscribes to a PoseStamped, transforms it into map_frame immediately, and
-# tracks it as a nav_msgs Path (plus a matching PoseArray) at a lower, fixed
-# publish rate
+# subscribes to a PoseStamped, buffers it, and at a lower, fixed publish rate
+# transforms the buffered poses into map_frame and tracks them as a nav_msgs
+# Path (plus a matching PoseArray)
 
 import numpy as np
 import rclpy
@@ -9,6 +9,7 @@ import tf2_geometry_msgs  # noqa: F401  (registers PoseStamped transform support
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.duration import Duration
 from rclpy.node import Node
+from rclpy.time import Time
 
 from tf2_ros import Buffer, TransformListener, ConnectivityException, ExtrapolationException, LookupException
 from geometry_msgs.msg import Pose, PoseArray, PoseStamped
@@ -59,13 +60,17 @@ class PoseTracker(Node):
         super().__init__("pose_tracker")
 
         self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
+        # the listener gets its own node: passing this one would hand it to the
+        # listener's executor, which rclpy.spin() then takes back, leaving the
+        # dedicated thread spinning nothing and /tf only served while the main
+        # thread is idle - which it is not while a lookup is waiting for TF
+        self.tf_listener = TransformListener(self.tf_buffer, None, spin_thread=True)
 
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("publish_rate", 1.0)
         self.declare_parameter("max_points", 100)
         self.declare_parameter("average_poses", False)
-        self.declare_parameter("tf_timeout", 0.1)
+        self.declare_parameter("tf_timeout", 0.15)
 
         self.map_frame = self.get_parameter("map_frame").value
         self.max_points = self.get_parameter("max_points").value
@@ -83,14 +88,15 @@ class PoseTracker(Node):
         # state used only to log notable events once, instead of on every message
         self._got_first_pose = False
         self._tf_failing = False
+        self._tf_error = None
         self._stalled = False
         self._path_full = False
 
         self.pose_sub = self.create_subscription(
             PoseStamped, "pose", self.pose_cb, 10
         )
-        self.path_pub = self.create_publisher(Path, "path", 1)
-        self.pose_array_pub = self.create_publisher(PoseArray, "pose_array", 1)
+        self.path_pub = self.create_publisher(Path, "~/path", 1)
+        self.pose_array_pub = self.create_publisher(PoseArray, "~/pose_array", 1)
 
         self.tim = self.create_timer(1.0 / publish_rate, self.publish_path)
 
@@ -123,46 +129,33 @@ class PoseTracker(Node):
             self.get_logger().info(f"Parameter '{p.name}' set to {p.value}")
         return SetParametersResult(successful=True)
 
-    def _accept(self, pose):
+    def pose_cb(self, msg):
+        """only buffer the pose here - transforming it is deferred to
+        publish_path(), so that a TF lookup can never block this callback (and
+        with it the reception of the very /tf messages the lookup waits for)
+        """
         if not self._got_first_pose:
             self._got_first_pose = True
             self.get_logger().info(
-                f"First pose received; tracking in frame '{self.map_frame}'"
+                f"First pose received in frame '{msg.header.frame_id}'; "
+                f"tracking in frame '{self.map_frame}'"
             )
-        self.window_poses.append(pose)
+        self.window_poses.append(msg)
 
-    def pose_cb(self, msg):
+    def _to_map(self, msg):
+        """transform a single pose into map_frame without waiting: by the time
+        this runs, the TF covering it is either in the buffer or is not coming
+
+        :param msg: geometry_msgs PoseStamped
+        :return: the transformed PoseStamped, or None if TF is unavailable
+        """
         if msg.header.frame_id == self.map_frame:
-            self._accept(msg)
-            return
-
+            return msg
         try:
-            transformed = self.tf_buffer.transform(
-                msg, self.map_frame, timeout=Duration(seconds=self.tf_timeout)
-            )
-        except (LookupException, ExtrapolationException) as ex:
-            self._tf_failing = True
-            self.get_logger().warning(
-                f"Dropping pose: cannot transform '{msg.header.frame_id}' -> "
-                f"'{self.map_frame}': {ex}",
-                throttle_duration_sec=5.0,
-            )
-            return
-        except ConnectivityException as ex:
-            self._tf_failing = True
-            self.get_logger().error(
-                f"TF connectivity error transforming '{msg.header.frame_id}' -> "
-                f"'{self.map_frame}': {ex}",
-                throttle_duration_sec=5.0,
-            )
-            return
-
-        if self._tf_failing:
-            self._tf_failing = False
-            self.get_logger().info(
-                f"Transform '{msg.header.frame_id}' -> '{self.map_frame}' available again"
-            )
-        self._accept(transformed)
+            return self.tf_buffer.transform(msg, self.map_frame)
+        except (LookupException, ExtrapolationException, ConnectivityException) as ex:
+            self._tf_error = ex
+            return None
 
     def publish_path(self):
         if len(self.window_poses) == 0:
@@ -181,12 +174,51 @@ class PoseTracker(Node):
             self._stalled = False
             self.get_logger().info("Poses received again; resuming path updates")
 
-        n_window = len(self.window_poses)
+        window, self.window_poses = self.window_poses, []
+        src_frame = window[-1].header.frame_id
+
+        # the newest pose in the window can be stamped slightly ahead of the
+        # newest TF; wait for it once per publish cycle (never once per pose),
+        # after which everything older in the window looks up without blocking
+        if src_frame != self.map_frame and self.tf_timeout > 0.0:
+            self.tf_buffer.can_transform(
+                self.map_frame,
+                src_frame,
+                Time.from_msg(window[-1].header.stamp),
+                timeout=Duration(seconds=self.tf_timeout),
+            )
+
+        self._tf_error = None
+        poses = [p for p in (self._to_map(p) for p in window) if p is not None]
+        n_dropped = len(window) - len(poses)
+
+        if not poses:
+            self._tf_failing = True
+            text = (
+                f"Dropping {n_dropped} pose(s): cannot transform '{src_frame}' -> "
+                f"'{self.map_frame}': {self._tf_error}"
+            )
+            if isinstance(self._tf_error, ConnectivityException):
+                self.get_logger().error(text, throttle_duration_sec=5.0)
+            else:
+                self.get_logger().warning(text, throttle_duration_sec=5.0)
+            return
+
+        if self._tf_failing:
+            self._tf_failing = False
+            self.get_logger().info(
+                f"Transform '{src_frame}' -> '{self.map_frame}' available again"
+            )
+        elif n_dropped:
+            self.get_logger().debug(
+                f"Dropped {n_dropped} of {len(window)} pose(s) that could not be transformed"
+            )
+
+        n_window = len(poses)
         if self.average_poses:
-            pose = average_poses(self.window_poses)
+            pose = average_poses(poses)
         else:
-            pose = self.window_poses[-1].pose
-        self.window_poses = []
+            pose = poses[-1].pose
 
         point = PoseStamped()
         point.header.stamp = self.get_clock().now().to_msg()

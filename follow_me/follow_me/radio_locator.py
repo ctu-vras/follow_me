@@ -6,16 +6,20 @@ from functools import partial
 
 import numpy as np
 import rclpy
+import rclpy.duration
+from rclpy.time import Time
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from scipy.optimize import least_squares
 from scipy.signal import lfilter, lfilter_zi, butter
 
+import tf2_ros
 from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 from geometry_msgs.msg import TransformStamped, Point, PoseWithCovarianceStamped, PoseStamped
 from dwm1001_ros_interfaces.msg import UWBMeas
 from std_msgs.msg import Bool, String
 from follow_me_interfaces.msg import PositionEstimate, HeadingEstimate
+import ros2_numpy
 
 from follow_me.utils import (
     Kalman,
@@ -37,6 +41,7 @@ class Locator(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
 
+        self.declare_parameter("map_frame", Parameter.Type.STRING)
         self.declare_parameter("fixed_frame", Parameter.Type.STRING)
         self.declare_parameter("human_frame", Parameter.Type.STRING)
         self.declare_parameter("use_3d", False)
@@ -49,6 +54,7 @@ class Locator(Node):
         self.declare_parameter("twr_calibration", Parameter.Type.DOUBLE_ARRAY)
         self.declare_parameter("twr_target", Parameter.Type.STRING)
 
+        self.map_frame = self.get_parameter("map_frame").value
         self.fixed_frame = self.get_parameter("fixed_frame").value
         self.human_frame = self.get_parameter("human_frame").value
         self.use_3d = self.get_parameter("use_3d").value
@@ -285,7 +291,7 @@ class Locator(Node):
                 p = np.matmul(tf, np.array([[x], [y], [0], [1]]))[:2, :]
                 dist = float(n[0, 0] * p[1, 0] - n[1, 0] * p[0, 0])
                 self.get_logger().info(f"aoa {angles[0]}\n aoa pose {n}\n pose {p}\n DIST {dist}")
-                f = np.vstack((f, 3.0 * dist))
+                f = np.vstack((f, 30.0 * dist))
 
             return f.flatten().tolist()
 
@@ -346,13 +352,20 @@ class Locator(Node):
             x = np.concatenate((x, np.array([self.mount_height])))
 
         now = self.now_sec()
+        noww = self.get_clock().now()
         if not self.initialised:
-            self.filter.set_initial(np.array([[x[0]], [x[1]], [x[2]]]), np.eye(3))
-            self.initialised = True
-            self.filter_last_time = now
+            try:
+                self.prev_map_tf = self.tf_buffer.lookup_transform(self.fixed_frame, self.map_frame, Time())
+                self.filter.set_initial(np.array([[x[0]], [x[1]], [x[2]]]), np.eye(3))
+                self.initialised = True
+                self.filter_last_time = now
+                self.filter_last_timee = noww
+            except (tf2_ros.LookupException, tf2_ros.ExtrapolationException, tf2_ros.ConnectivityException) as ex:
+                self.get_logger().error(str(ex))
         else:
             dt = now - self.filter_last_time
             self.filter_last_time = now
+            self.filter_last_timee = noww
             x_new, cov = self.filter.step(np.array([[x[0]], [x[1]], [x[2]]]), dt)
             cov_pose = np.zeros((6, 6))
             cov_pose[:3, :3] = cov[:3, :3]
@@ -362,6 +375,24 @@ class Locator(Node):
             self.p.pose.pose.position.x = float(x[0])
             self.p.pose.pose.position.y = float(x[1])
             self.p.pose.pose.position.z = float(x[2])
+
+            try:
+                new_map_tf = self.tf_buffer.lookup_transform(self.fixed_frame, self.map_frame, Time())
+                prev = ros2_numpy.numpify(self.prev_map_tf.transform)
+                new = ros2_numpy.numpify(new_map_tf.transform)
+                diff = new @ np.linalg.inv(prev)
+                #diff = np.linalg.inv(new) @ prev
+                p = ros2_numpy.numpify(self.p.pose.pose.position)
+                p = diff @ np.array([p[0], p[1], p[2], 1.0], dtype=np.float64)
+                #self.get_logger().error(str(diff))
+                self.get_logger().error(str((self.get_clock().now().nanoseconds - Time.from_msg(new_map_tf.header.stamp).nanoseconds)/1e9))
+                self.p.pose.pose.position.x = float(p[0])
+                self.p.pose.pose.position.y = float(p[1])
+                self.p.pose.pose.position.z = float(p[2])
+                x = p[:3]
+                self.prev_map_tf = new_map_tf
+            except (tf2_ros.LookupException, tf2_ros.ExtrapolationException, tf2_ros.ConnectivityException) as ex:
+                self.get_logger().error(str(ex))
 
             self.p.pose.covariance = cov_pose.flatten().tolist()
             self.pose_cov_pub.publish(self.p)
